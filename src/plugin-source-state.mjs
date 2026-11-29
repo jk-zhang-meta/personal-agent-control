@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -27,8 +28,17 @@ function normalizedRoot(directory) {
 
 function isAbsoluteNode(value, allowBun = false) {
   if (typeof value !== 'string' || !path.posix.isAbsolute(value)) return false;
-  const base = path.posix.basename(value).toLowerCase();
-  return base === 'node' || (allowBun && base === 'bun');
+  const candidates = [process.execPath, '/usr/bin/node', '/usr/local/bin/node', '/opt/homebrew/bin/node'];
+  if (allowBun) candidates.push(path.join(os.homedir(), '.bun/bin/bun'), '/usr/local/bin/bun', '/opt/homebrew/bin/bun');
+  const version = path.basename(path.dirname(path.dirname(value)));
+  if (/^\d+\.\d+\.\d+$/u.test(version)) {
+    candidates.push(path.join(os.homedir(), '.local/share/mise/installs/node', version, 'bin/node'));
+  }
+  if (!candidates.includes(value)) return false;
+  try {
+    fs.accessSync(value, fs.constants.X_OK);
+    return fs.statSync(value).isFile();
+  } catch { return false; }
 }
 
 function readHeadJson(directory, relative) {
@@ -40,9 +50,9 @@ function readWorktreeJson(directory, relative) {
   return JSON.parse(fs.readFileSync(absolute, 'utf8'));
 }
 
-function restorePluginCommand(value, canonical) {
+function restorePluginCommand(value, canonical, allowBun) {
   if (value === canonical) return { value, changed: false, valid: true };
-  if (canonical !== 'node' || !isAbsoluteNode(value)) {
+  if (canonical !== 'node' || !isAbsoluteNode(value, allowBun)) {
     return { value, changed: true, valid: false };
   }
   return { value: canonical, changed: true, valid: true, rootRewrite: false };
@@ -81,7 +91,8 @@ function restorePluginJson(current, canonical, root, allowCurrentNode = false) {
     if (!currentServer || typeof currentServer !== 'object' ||
         !canonicalServer || typeof canonicalServer !== 'object') return null;
 
-    const command = restorePluginCommand(currentServer.command, canonicalServer.command);
+    const command = restorePluginCommand(currentServer.command, canonicalServer.command,
+      canonical.name === 'context-mode' && name === 'context-mode');
     if (!command.valid) return null;
     const args = Array.isArray(canonicalServer.args) && Array.isArray(currentServer.args)
       ? currentServer.args.map((value, index) => restorePluginArg(value, canonicalServer.args[index], root))

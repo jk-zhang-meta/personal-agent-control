@@ -17,10 +17,10 @@ function fixture() {
   fs.mkdirSync(path.join(root, '.claude-plugin'), { recursive: true });
   fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
   fs.writeFileSync(path.join(root, '.claude-plugin/plugin.json'), `${JSON.stringify({
-    name: 'fixture',
+    name: 'context-mode',
     version: '1.0.0',
     mcpServers: {
-      fixture: { command: 'node', args: [`${PLACEHOLDER}/start.mjs`] },
+      'context-mode': { command: 'node', args: [`${PLACEHOLDER}/start.mjs`] },
     },
   }, null, 2)}\n`);
   fs.writeFileSync(path.join(root, 'hooks/hooks.json'), `${JSON.stringify({
@@ -42,14 +42,14 @@ function normalizedFixture(root) {
   const absolute = root.replaceAll('\\', '/');
   const pluginPath = path.join(root, '.claude-plugin/plugin.json');
   const plugin = JSON.parse(fs.readFileSync(pluginPath, 'utf8'));
-  plugin.mcpServers.fixture.command = '/usr/bin/node';
-  plugin.mcpServers.fixture.args[0] = `${absolute}/start.mjs`;
+  plugin.mcpServers['context-mode'].command = process.execPath;
+  plugin.mcpServers['context-mode'].args[0] = `${absolute}/start.mjs`;
   fs.writeFileSync(pluginPath, JSON.stringify(plugin, null, 2));
 
   const hooksPath = path.join(root, 'hooks/hooks.json');
   const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
   hooks.hooks.SessionStart[0].hooks[0].command =
-    `"/usr/bin/node" "${absolute}/hooks/sessionstart.mjs"`;
+    `"${process.execPath}" "${absolute}/hooks/sessionstart.mjs"`;
   fs.writeFileSync(hooksPath, JSON.stringify(hooks, null, 2));
 }
 
@@ -81,9 +81,28 @@ test('rejects semantic edits, index changes, and untracked files', (t) => {
   git(root, ['restore', '.']);
   fs.rmSync(path.join(root, 'untracked.txt'), { force: true });
   const staged = JSON.parse(fs.readFileSync(pluginPath, 'utf8'));
-  staged.mcpServers.fixture.command = '/usr/bin/node';
-  staged.mcpServers.fixture.args[0] = `${root.replaceAll('\\', '/')}/start.mjs`;
+  staged.mcpServers['context-mode'].command = process.execPath;
+  staged.mcpServers['context-mode'].args[0] = `${root.replaceAll('\\', '/')}/start.mjs`;
   fs.writeFileSync(pluginPath, JSON.stringify(staged, null, 2));
   git(root, ['add', pluginPath]);
+  assert.equal(isKnownRuntimeMutation(root), false);
+});
+
+test('accepts the installed user Bun for context-mode and rejects an unrelated executable named bun', (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => root);
+  const bun = path.join(root, '.bun/bin/bun');
+  fs.mkdirSync(path.dirname(bun), { recursive: true });
+  fs.symlinkSync(process.execPath, bun);
+  fs.appendFileSync(path.join(root, '.git/info/exclude'), '\n/.bun/\n');
+  normalizedFixture(root);
+  const file = path.join(root, '.claude-plugin/plugin.json');
+  const plugin = JSON.parse(fs.readFileSync(file));
+  plugin.mcpServers['context-mode'].command = bun;
+  fs.writeFileSync(file, JSON.stringify(plugin));
+  assert.equal(isKnownRuntimeMutation(root), true);
+  plugin.mcpServers['context-mode'].command = path.join(root, 'other/bin/bun');
+  fs.writeFileSync(file, JSON.stringify(plugin));
   assert.equal(isKnownRuntimeMutation(root), false);
 });
